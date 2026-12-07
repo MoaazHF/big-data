@@ -6,6 +6,7 @@ volumes:
   postgres_data:
   kafka_data:
   nifi_data:
+  nifi_conf:
   grafana_data:
 
 services:
@@ -106,6 +107,8 @@ services:
       SINGLE_USER_CREDENTIALS_PASSWORD: ${NIFI_PASSWORD}
     volumes:
       - nifi_data:/opt/nifi/nifi-current/state
+      # flow (flow.json.gz) lives in conf/; without this it is lost on every recreate
+      - nifi_conf:/opt/nifi/nifi-current/conf
       # Read-only inputs for the NiFi flow (lookup CSV + Avro schemas)
       - ../data:/opt/nifi/data:ro
       - ../contracts:/opt/nifi/contracts:ro

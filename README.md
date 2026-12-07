@@ -88,3 +88,40 @@ Options: `--vehicles N` (default 20, max 25 = rows in `data/vehicles.csv`), `--s
 Press `Ctrl+C` to stop it.
 
 Check: open Kafka UI at <http://localhost:8085> → topic `fleet.telemetry.raw` → messages arriving.
+
+Run **one** simulator at a time: two runs share vehicle IDs and mix two timelines per vehicle.
+
+## Run the full pipeline
+
+Order: stack → NiFi flow → Spark jobs → simulator.
+
+### 1. NiFi flow (once per fresh `nifi_conf` volume)
+
+NiFi UI → drag **Process Group** onto the canvas → upload icon → `nifi/fleet-etl.flow.json` → **Add**.
+Right-click the group → **Enable all controller services** → **Start**.
+The flow is saved in the `nifi_conf` volume and restarts by itself with the container.
+
+### 2. Spark jobs (after every stack start)
+
+Same command on Linux and Windows. Each job takes 1 of the worker's 2 cores.
+
+```bash
+# Job A: MPG + idle windows + vehicle_status
+docker exec -d fleet-spark-master sh -c '/opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.cores.max=1 --jars $(ls /opt/spark/extra-jars/*.jar | paste -sd,) --driver-class-path /opt/spark/extra-jars/postgresql-42.7.3.jar /opt/spark/jobs/main.py > /tmp/joba.log 2>&1'
+
+# Job B: alerts (demo thresholds: idle alert after 60 s instead of 300 s)
+docker exec -d -e ALERT_THRESHOLDS='{"speeding_mph":65,"harsh_brake_mps2":-3.5,"idle_seconds":60,"idle_session_gap_seconds":10}' fleet-spark-master sh -c '/opt/spark/bin/spark-submit --master spark://spark-master:7077 --conf spark.cores.max=1 --jars $(ls /opt/spark/extra-jars/*.jar | paste -sd,) --driver-class-path /opt/spark/extra-jars/postgresql-42.7.3.jar /opt/spark/jobs/job_b.py > /tmp/jobb.log 2>&1'
+```
+
+Check: <http://localhost:8081> → 2 running apps. Logs: `docker exec fleet-spark-master tail -f /tmp/joba.log` (or `jobb.log`).
+Both jobs start at the **latest** Kafka offset: start them before the simulator.
+
+### 3. Simulator, then check the result
+
+Start the simulator (above), wait ~2 minutes, then:
+
+```bash
+docker exec fleet_postgres psql -U fleet -d fleet -c "select 'mpg', count(*) from vehicle_mpg_window union all select 'idle', count(*) from vehicle_idle_window union all select 'status', count(*) from vehicle_status union all select 'alerts', count(*) from alerts"
+```
+
+All four counts grow; Grafana → Dashboards → Fleet shows the data.
