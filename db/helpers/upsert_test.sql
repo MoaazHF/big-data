@@ -42,7 +42,8 @@ ON CONFLICT (vehicle_id) DO UPDATE SET
     speed_mph  = EXCLUDED.speed_mph,
     ignition   = EXCLUDED.ignition,
     is_idling  = EXCLUDED.is_idling,
-    updated_at = now();
+    updated_at = now()
+WHERE vehicle_status.event_time < EXCLUDED.event_time;   -- only a newer ping may replace the row
 
 INSERT INTO vehicle_status (vehicle_id, event_time, lat, lon, speed_mph, ignition, is_idling)
 VALUES ('TRK-003', '2026-12-07 10:00:01+00', 30.0450, 31.2360, 0.00, 'ON', true)
@@ -53,7 +54,21 @@ ON CONFLICT (vehicle_id) DO UPDATE SET
     speed_mph  = EXCLUDED.speed_mph,
     ignition   = EXCLUDED.ignition,
     is_idling  = EXCLUDED.is_idling,
-    updated_at = now();
+    updated_at = now()
+WHERE vehicle_status.event_time < EXCLUDED.event_time;   -- only a newer ping may replace the row
+
+-- 3b) Late/replayed OLD ping arrives after the newer one: must be IGNORED (row keeps 10:00:01).
+INSERT INTO vehicle_status (vehicle_id, event_time, lat, lon, speed_mph, ignition, is_idling)
+VALUES ('TRK-003', '2026-12-07 09:59:00+00', 29.9000, 31.1000, 55.00, 'ON', false)
+ON CONFLICT (vehicle_id) DO UPDATE SET
+    event_time = EXCLUDED.event_time,
+    lat        = EXCLUDED.lat,
+    lon        = EXCLUDED.lon,
+    speed_mph  = EXCLUDED.speed_mph,
+    ignition   = EXCLUDED.ignition,
+    is_idling  = EXCLUDED.is_idling,
+    updated_at = now()
+WHERE vehicle_status.event_time < EXCLUDED.event_time;
 
 -- 4) Alert (Ram). Same alert_id written twice: must stay ONE row.
 INSERT INTO alerts (alert_id, vehicle_id, driver_id, alert_type, value, threshold, unit, event_time, lat, lon)
