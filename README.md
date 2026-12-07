@@ -14,6 +14,37 @@ Project 18 — Real-time Commercial Fleet Fuel Efficiency Monitor
 | `simulator/`  | Truck telemetry producer → Kafka          |
 | `infra/`      | Docker Compose stack                      |
 
+## Run the stack (Docker)
+
+All commands run from `infra/`. Settings come from `infra/.env` (local demo defaults).
+Needs Docker (Docker Desktop on Windows) and ~8 GB free RAM.
+
+| Action | Command | What happens to data |
+|--------|---------|----------------------|
+| **Start** | `docker compose up -d` | Kept. First start creates topics, DB tables, loads `vehicles`, provisions Grafana. |
+| **Stop**  | `docker compose down` | Kept (containers removed, volumes stay). |
+| **Reset** | `docker compose down -v && docker compose up -d` | **Wiped**: Kafka messages, Postgres rows, NiFi state, Grafana edits. Init scripts run again. |
+
+Check: `docker compose ps` → all `Up`, `kafka` and `postgres` `(healthy)`, `kafka-init` exited `0`.
+
+| Service | URL / address | Login |
+|---------|---------------|-------|
+| Kafka UI | <http://localhost:8085> | — |
+| NiFi | <https://localhost:8443/nifi> (accept the self-signed cert) | `admin` / `fleetadmin123` |
+| Grafana | <http://localhost:3000> → Dashboards → Fleet | `admin` / `admin` |
+| Spark master UI | <http://localhost:8081> | — |
+| Kafka (from host) | `localhost:9092` | — |
+| PostgreSQL (from host) | `localhost:5433`, db `fleet` | `fleet` / `fleet` |
+
+Inside Docker, services use `kafka:29092` and `postgres:5432`, not the host ports.
+
+**Gotchas**
+
+- `db/schema.sql` and `db/02_load_vehicles.sql` run **only on an empty Postgres volume**. After changing them: Reset.
+- Grafana dashboard = `dashboard/fleet-dashboard.json`. Edit in the UI, then *Export → Save to file* (do **not** tick "Export for sharing externally") and commit it.
+- Upgrading from before PR #6 (Kafka volume moved): run once `docker compose rm -sf kafka kafka-init && docker volume rm infra_kafka_data && docker compose up -d`.
+- Spark jars are committed in `infra/jars/`; `infra/download_jars.sh` re-downloads them if missing.
+
 ## Run the simulator
 
 ### 1. Start Kafka (once)
