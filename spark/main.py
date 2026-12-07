@@ -1,12 +1,13 @@
 import argparse
 import os
-from pyspark.sql import SparkSession, DataFrame
+from pyspark.sql import SparkSession, DataFrame, Window
 from pyspark.sql import functions as F
 from pyspark.sql.types import (
     StructType,
     StructField,
     StringType,
     DoubleType,
+    IntegerType,
     BooleanType,
     TimestampType,
 )
@@ -14,11 +15,11 @@ from pyspark.sql.types import (
 
 def parse_args() -> argparse.Namespace:
     parser = argparse.ArgumentParser(
-        description="Spark Job A: Rolling MPG and Idling Analytics"
+        description="Spark Job A: Rolling MPG, Idling and Last Position"
     )
     parser.add_argument(
         "--kafka-bootstrap",
-        default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "localhost:9092"),
+        default=os.getenv("KAFKA_BOOTSTRAP_SERVERS", "kafka:29092"),
         help="Kafka bootstrap servers",
     )
     parser.add_argument(
@@ -54,18 +55,18 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument(
         "--jdbc-url",
         default=os.getenv(
-            "POSTGRES_JDBC_URL", "jdbc:postgresql://localhost:5432/fleet_db"
+            "POSTGRES_JDBC_URL", "jdbc:postgresql://postgres:5432/fleet"
         ),
         help="PostgreSQL JDBC URL",
     )
     parser.add_argument(
         "--jdbc-user",
-        default=os.getenv("POSTGRES_USER", "fleet_user"),
+        default=os.getenv("POSTGRES_USER", "fleet"),
         help="PostgreSQL username",
     )
     parser.add_argument(
         "--jdbc-password",
-        default=os.getenv("POSTGRES_PASSWORD", "fleet_pass"),
+        default=os.getenv("POSTGRES_PASSWORD", "fleet"),
         help="PostgreSQL password",
     )
     parser.add_argument(
@@ -78,24 +79,36 @@ def parse_args() -> argparse.Namespace:
         default=os.getenv("IDLE_TABLE", "vehicle_idle_window"),
         help="Target PostgreSQL table for idling windows",
     )
+    parser.add_argument(
+        "--status-table",
+        default=os.getenv("STATUS_TABLE", "vehicle_status"),
+        help="Target PostgreSQL table for last known position",
+    )
     return parser.parse_args()
 
 
 def get_clean_telemetry_schema() -> StructType:
-    """Explicit schema for fleet.telemetry.clean events."""
+    """Explicit schema for fleet.telemetry.clean events (contracts/clean.avsc)."""
     return StructType(
         [
-            StructField("vehicle_id", StringType(), nullable=False),
-            StructField("event_time", TimestampType(), nullable=False),
-            StructField("latitude", DoubleType(), nullable=True),
-            StructField("longitude", DoubleType(), nullable=True),
-            StructField("speed_mph", DoubleType(), nullable=True),
-            StructField("rpm", DoubleType(), nullable=True),
-            StructField("fuel_flow_gph", DoubleType(), nullable=True),
-            StructField("odometer_miles", DoubleType(), nullable=True),
-            StructField("ignition_on", BooleanType(), nullable=True),
-            StructField("accel_mps2", DoubleType(), nullable=True),
-            StructField("is_idling", BooleanType(), nullable=True),
+            StructField("event_id", StringType()),
+            StructField("vehicle_id", StringType()),
+            StructField("event_time", TimestampType()),  # ISO-8601 string -> timestamp
+            StructField("lat", DoubleType()),
+            StructField("lon", DoubleType()),
+            StructField("speed_kmh", DoubleType()),
+            StructField("speed_mph", DoubleType()),
+            StructField("engine_rpm", IntegerType()),
+            StructField("fuel_rate_lph", DoubleType()),
+            StructField("fuel_rate_gph", DoubleType()),
+            StructField("ignition", StringType()),
+            StructField("odometer_km", DoubleType()),
+            StructField("odometer_mi", DoubleType()),
+            StructField("accel_mps2", DoubleType()),
+            StructField("is_idling", BooleanType()),
+            StructField("vehicle_type", StringType()),
+            StructField("driver_id", StringType()),
+            StructField("depot", StringType()),
         ]
     )
 
@@ -114,34 +127,36 @@ def build_spark_session(app_name: str, jdbc_url: str, user: str, password: str) 
     return spark
 
 
-def write_to_postgres_batch(
-    batch_df: DataFrame,
-    batch_id: int,
-    jdbc_url: str,
-    user: str,
-    password: str,
-    table_name: str,
-) -> None:
+def iso(col: str):
+    """Timestamp -> ISO-8601 UTC string, so Postgres reads it as timestamptz unambiguously."""
+    return F.date_format(F.col(col), "yyyy-MM-dd'T'HH:mm:ss.SSSXXX").alias(col)
+
+
+def upsert_batch(batch_df: DataFrame, args: argparse.Namespace, sql: str) -> None:
     """
-    Writes a micro-batch to PostgreSQL via JDBC.
-    Replace/extend this with Alaa's staging + INSERT ... ON CONFLICT DO UPDATE helper
-    so re-processed windows upsert cleanly without duplicate primary keys.
+    Upserts a micro-batch with INSERT ... ON CONFLICT (replay-safe, contract §7).
+    Every column is sent as a string and cast in the SQL (?::type).
+    ponytail: rows are collected to the driver; fine for 25 vehicles,
+    switch to foreachPartition if a batch grows past ~100k rows.
     """
-    if batch_df.rdd.isEmpty():
+    rows = batch_df.select([F.col(c).cast("string") for c in batch_df.columns]).collect()
+    if not rows:
         return
-
-    jdbc_props = {
-        "user": user,
-        "password": password,
-        "driver": "org.postgresql.Driver",
-    }
-
-    # Note: Plain 'append' can fail on duplicate primary keys if a window updates or replays.
-    # Coordinate with Alaa to route batch_df through a staging table + ON CONFLICT DO UPDATE.
-    (
-        batch_df.write.mode("append")
-        .jdbc(url=jdbc_url, table=table_name, properties=jdbc_props)
+    jvm = batch_df.sparkSession._jvm
+    conn = jvm.java.sql.DriverManager.getConnection(
+        args.jdbc_url, args.jdbc_user, args.jdbc_password
     )
+    try:
+        conn.setAutoCommit(False)
+        stmt = conn.prepareStatement(sql)
+        for row in rows:
+            for i, value in enumerate(row, start=1):
+                stmt.setString(i, value)
+            stmt.addBatch()
+        stmt.executeBatch()
+        conn.commit()
+    finally:
+        conn.close()
 
 
 def build_mpg_stream(
@@ -151,10 +166,10 @@ def build_mpg_stream(
     slide_duration: str,
 ) -> DataFrame:
     """
-    Rolling MPG over a sliding window per vehicle:
-      - miles = max(odometer_miles) - min(odometer_miles)
-      - gallons = sum(fuel_flow_gph) / 3600.0 (1 sample/sec)
-      - mpg = NULL when gallons is near 0 or miles < 0.1
+    Rolling MPG over a sliding window per vehicle (contract §7):
+      - miles = max(odometer_mi) - min(odometer_mi)
+      - gallons = sum(fuel_rate_gph) / 3600.0 (1 sample/sec)
+      - mpg = NULL unless gallons >= 0.001 and miles >= 0.1
     """
     watermarked = clean_df.withWatermark("event_time", watermark_delay)
 
@@ -164,37 +179,26 @@ def build_mpg_stream(
             F.window(F.col("event_time"), window_duration, slide_duration).alias("win"),
         )
         .agg(
-            (F.max("odometer_miles") - F.min("odometer_miles")).alias("miles_traveled"),
-            (F.sum(F.coalesce(F.col("fuel_flow_gph"), F.lit(0.0))) / F.lit(3600.0)).alias(
-                "gallons_used"
-            ),
-            F.count("*").alias("sample_count"),
+            (F.max("odometer_mi") - F.min("odometer_mi")).alias("miles"),
+            (F.sum("fuel_rate_gph") / F.lit(3600.0)).alias("gallons"),
         )
     )
-
-    gallons_epsilon = 1e-6
-    min_miles_threshold = 0.1
 
     mpg_df = aggregated.withColumn(
         "mpg",
         F.when(
-            (F.col("gallons_used").isNull())
-            | (F.col("miles_traveled").isNull())
-            | (F.col("gallons_used") <= F.lit(gallons_epsilon))
-            | (F.col("miles_traveled") < F.lit(min_miles_threshold)),
-            F.lit(None).cast(DoubleType()),
-        ).otherwise(F.col("miles_traveled") / F.col("gallons_used")),
+            (F.col("gallons") >= F.lit(0.001)) & (F.col("miles") >= F.lit(0.1)),
+            F.col("miles") / F.col("gallons"),
+        ),
     )
 
     return mpg_df.select(
         F.col("vehicle_id"),
         F.col("win.start").alias("window_start"),
         F.col("win.end").alias("window_end"),
-        F.col("miles_traveled"),
-        F.col("gallons_used"),
+        F.col("miles"),
+        F.col("gallons"),
         F.col("mpg"),
-        F.col("sample_count"),
-        F.current_timestamp().alias("updated_at"),
     )
 
 
@@ -215,21 +219,26 @@ def build_idling_stream(
             F.window(F.col("event_time"), window_duration).alias("win"),
         )
         .agg(
-            F.sum(
-                F.when(F.col("is_idling") == F.lit(True), F.lit(1)).otherwise(F.lit(0))
-            ).alias("idle_seconds"),
-            F.count("*").alias("total_pings"),
+            F.sum(F.when(F.col("is_idling"), 1).otherwise(0)).alias("idle_seconds"),
         )
         .select(
             F.col("vehicle_id"),
             F.col("win.start").alias("window_start"),
             F.col("win.end").alias("window_end"),
             F.col("idle_seconds"),
-            F.col("total_pings"),
-            F.current_timestamp().alias("updated_at"),
         )
     )
     return idle_df
+
+
+def latest_status(batch_df: DataFrame) -> DataFrame:
+    """Latest ping per vehicle within one micro-batch."""
+    newest_first = Window.partitionBy("vehicle_id").orderBy(F.col("event_time").desc())
+    return (
+        batch_df.withColumn("rn", F.row_number().over(newest_first))
+        .filter(F.col("rn") == 1)
+        .select("vehicle_id", "event_time", "lat", "lon", "speed_mph", "ignition", "is_idling")
+    )
 
 
 def main() -> None:
@@ -259,48 +268,64 @@ def main() -> None:
         .filter(F.col("vehicle_id").isNotNull() & F.col("event_time").isNotNull())
     )
 
-    mpg_stream_df = build_mpg_stream(
-        clean_df=clean_df,
-        watermark_delay=args.watermark_delay,
-        window_duration=args.mpg_window,
-        slide_duration=args.mpg_slide,
-    )
+    mpg_sql = f"""
+        INSERT INTO {args.mpg_table} (vehicle_id, window_start, window_end, miles, gallons, mpg)
+        VALUES (?, ?::timestamptz, ?::timestamptz, ?::numeric, ?::numeric, ?::numeric)
+        ON CONFLICT (vehicle_id, window_start) DO UPDATE SET
+            window_end = EXCLUDED.window_end, miles = EXCLUDED.miles,
+            gallons = EXCLUDED.gallons, mpg = EXCLUDED.mpg, updated_at = now()"""
 
-    idle_stream_df = build_idling_stream(
-        clean_df=clean_df,
-        watermark_delay=args.watermark_delay,
-        window_duration=args.idle_window,
-    )
+    idle_sql = f"""
+        INSERT INTO {args.idle_table} (vehicle_id, window_start, window_end, idle_seconds)
+        VALUES (?, ?::timestamptz, ?::timestamptz, ?::int)
+        ON CONFLICT (vehicle_id, window_start) DO UPDATE SET
+            window_end = EXCLUDED.window_end, idle_seconds = EXCLUDED.idle_seconds,
+            updated_at = now()"""
 
-    mpg_query = (
-        mpg_stream_df.writeStream.outputMode("update")
-        .foreachBatch(
-            lambda batch_df, batch_id: write_to_postgres_batch(
-                batch_df=batch_df,
-                batch_id=batch_id,
-                jdbc_url=args.jdbc_url,
-                user=args.jdbc_user,
-                password=args.jdbc_password,
-                table_name=args.mpg_table,
+    # WHERE guard: a late/replayed older ping never overwrites a newer position.
+    status_sql = f"""
+        INSERT INTO {args.status_table} (vehicle_id, event_time, lat, lon, speed_mph, ignition, is_idling)
+        VALUES (?, ?::timestamptz, ?::float8, ?::float8, ?::numeric, ?, ?::boolean)
+        ON CONFLICT (vehicle_id) DO UPDATE SET
+            event_time = EXCLUDED.event_time, lat = EXCLUDED.lat, lon = EXCLUDED.lon,
+            speed_mph = EXCLUDED.speed_mph, ignition = EXCLUDED.ignition,
+            is_idling = EXCLUDED.is_idling, updated_at = now()
+        WHERE {args.status_table}.event_time < EXCLUDED.event_time"""
+
+    def write_windows(sql):
+        def _write(batch_df, batch_id):
+            df = batch_df.select(
+                "vehicle_id", iso("window_start"), iso("window_end"),
+                *[c for c in batch_df.columns if c not in ("vehicle_id", "window_start", "window_end")]
             )
-        )
+            upsert_batch(df, args, sql)
+        return _write
+
+    def write_status(batch_df, batch_id):
+        df = latest_status(batch_df)
+        df = df.select("vehicle_id", iso("event_time"), *df.columns[2:])
+        upsert_batch(df, args, status_sql)
+
+    (
+        build_mpg_stream(clean_df, args.watermark_delay, args.mpg_window, args.mpg_slide)
+        .writeStream.outputMode("update")
+        .foreachBatch(write_windows(mpg_sql))
         .option("checkpointLocation", os.path.join(args.checkpoint_base, "mpg"))
         .start()
     )
 
-    idle_query = (
-        idle_stream_df.writeStream.outputMode("update")
-        .foreachBatch(
-            lambda batch_df, batch_id: write_to_postgres_batch(
-                batch_df=batch_df,
-                batch_id=batch_id,
-                jdbc_url=args.jdbc_url,
-                user=args.jdbc_user,
-                password=args.jdbc_password,
-                table_name=args.idle_table,
-            )
-        )
+    (
+        build_idling_stream(clean_df, args.watermark_delay, args.idle_window)
+        .writeStream.outputMode("update")
+        .foreachBatch(write_windows(idle_sql))
         .option("checkpointLocation", os.path.join(args.checkpoint_base, "idling"))
+        .start()
+    )
+
+    (
+        clean_df.writeStream.outputMode("append")
+        .foreachBatch(write_status)
+        .option("checkpointLocation", os.path.join(args.checkpoint_base, "status"))
         .start()
     )
 
