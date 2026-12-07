@@ -1,0 +1,16 @@
+# Loaded by Grafana at startup. Values come from the grafana service env (docker-compose.yaml ← .env).
+apiVersion: 1
+datasources:
+  - name: Fleet Postgres
+    uid: fleet-postgres            # dashboard panels reference this uid
+    type: grafana-postgresql-datasource
+    access: proxy
+    url: postgres:5432             # service name inside fleet-net, not the host port
+    user: $POSTGRES_USER
+    isDefault: true
+    jsonData:
+      database: $POSTGRES_DB
+      sslmode: disable
+      postgresVersion: 1600
+    secureJsonData:
+      password: $POSTGRES_PASSWORD
