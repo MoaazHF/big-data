@@ -20,8 +20,10 @@ services:
       - "${POSTGRES_PORT}:5432"
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      # Uncomment once db/schema.sql exists in the repo:
-      # - ../db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      # Init scripts run once, on an empty volume, in filename order.
+      - ../db/schema.sql:/docker-entrypoint-initdb.d/01_schema.sql:ro
+      - ../db/02_load_vehicles.sql:/docker-entrypoint-initdb.d/02_load_vehicles.sql:ro
+      - ../data/vehicles.csv:/seed-data/vehicles.csv:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER} -d ${POSTGRES_DB}"]
       interval: 10s
