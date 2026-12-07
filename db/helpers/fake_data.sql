@@ -28,8 +28,6 @@ INSERT INTO vehicle_status (vehicle_id, event_time, lat, lon, speed_mph, ignitio
 ('TRK-003', '2026-12-07 10:06:00+00', 30.0626, 31.2497, 0.00, 'ON', true),
 ('TRK-004', '2026-12-07 10:06:00+00', 30.0100, 31.2000, 0.00, 'ON', true),
 ('TRK-005', '2026-12-07 10:06:00+00', 30.0600, 31.3300, 60.00, 'ON', false);
-ON CONFLICT (vehicle_id) DO UPDATE SET ... updated_at = now()
-WHERE vehicle_status.event_time < EXCLUDED.event_time;
 
 -- Alerts (note: two of them are in a different hour, 11:xx)
 INSERT INTO alerts (alert_id, vehicle_id, driver_id, alert_type, value, threshold, unit, event_time, lat, lon) VALUES
