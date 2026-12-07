@@ -1,0 +1,1 @@
+COPY vehicles FROM '/seed-data/vehicles.csv' WITH (FORMAT csv, HEADER true);
