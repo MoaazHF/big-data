@@ -102,6 +102,9 @@ services:
       SINGLE_USER_CREDENTIALS_PASSWORD: ${NIFI_PASSWORD}
     volumes:
       - nifi_data:/opt/nifi/nifi-current/state
+      # Read-only inputs for the NiFi flow (lookup CSV + Avro schemas)
+      - ../data:/opt/nifi/data:ro
+      - ../contracts:/opt/nifi/contracts:ro
     networks:
       - fleet-net
 
