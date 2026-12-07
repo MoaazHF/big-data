@@ -7,11 +7,29 @@ import time
 import uuid
 from pathlib import Path
 
+# Scenario = chances used at each decision point below.
+#   speeding:   a new trip cruises at ~71 mph (115 km/h)  -> SPEEDING alert
+#   harsh:      a trip ends with a -5 m/s^2 stop           -> HARSH_BRAKING alert
+#   long_idle:  a stop becomes a 320-400 s idle            -> EXCESSIVE_IDLE alert
+#   bad:        extra broken record per event              -> DLQ
+SCENARIOS = {
+    "normal":        {"speeding": 0.25, "harsh": 0.33, "long_idle": 0.14, "bad": 0.02},
+    "speeding":      {"speeding": 1.00, "harsh": 0.00, "long_idle": 0.00, "bad": 0.00},
+    "harsh_braking": {"speeding": 0.00, "harsh": 1.00, "long_idle": 0.00, "bad": 0.00},
+    "idle":          {"speeding": 0.00, "harsh": 0.00, "long_idle": 1.00, "bad": 0.00},
+    "bad_data":      {"speeding": 0.00, "harsh": 0.00, "long_idle": 0.00, "bad": 0.30},
+    "clean":         {"speeding": 0.00, "harsh": 0.00, "long_idle": 0.00, "bad": 0.00},
+    "stress":        {"speeding": 0.80, "harsh": 0.80, "long_idle": 0.50, "bad": 0.10},
+}
+
 parser = argparse.ArgumentParser()
 parser.add_argument("--vehicles", type=int, default=20)
 parser.add_argument("--speedup", type=float, default=1.0)
 parser.add_argument("--kafka", action="store_true")
+parser.add_argument("--scenario", choices=SCENARIOS, default="normal")
+parser.add_argument("--duration", type=float, default=0, help="stop after N wall-clock seconds (0 = run forever)")
 args = parser.parse_args()
+chance = SCENARIOS[args.scenario]
 
 topic = "fleet.telemetry.raw"
 
@@ -48,7 +66,8 @@ for v in vehicles:
 # event time: starts now, +1000 ms per tick no matter the --speedup (contract §2)
 ts = int(time.time()) * 1000
 
-print("Trucks are driving!")
+print(f"Trucks are driving! scenario={args.scenario}")
+started = time.monotonic()
 
 
 def send(key, text):
@@ -75,7 +94,7 @@ def broken(message):
     return json.dumps(bad)
 
 
-while True:
+while not args.duration or time.monotonic() - started < args.duration:
     for t in trucks:
 
         t["old_speed"] = t["speed"]
@@ -87,7 +106,7 @@ while True:
         elif t["mood"] == "IDLE" and t["timer"] <= 0:
             t["mood"] = "DRIVING"
             t["timer"] = random.randint(60, 120)
-            if random.randint(1, 4) == 1:
+            if random.random() < chance["speeding"]:
                 t["top"] = 115                              # ~71 mph -> SPEEDING
             else:
                 t["top"] = random.randint(40, 90)
@@ -96,7 +115,7 @@ while True:
             t["speed"] = min(t["speed"] + 3, t["top"])
             if t["timer"] <= 0:
                 t["mood"] = "BRAKING"
-                if random.randint(1, 3) == 1:
+                if random.random() < chance["harsh"]:
                     t["brake"] = 18                         # -5 m/s^2 -> HARSH_BRAKING
                 else:
                     t["brake"] = 5
@@ -105,10 +124,11 @@ while True:
             t["speed"] = max(0.0, t["speed"] - t["brake"])
             if t["speed"] == 0:
                 t["timer"] = random.randint(10, 100)
-                if random.randint(1, 10) <= 7:
+                if random.random() < chance["long_idle"]:
                     t["mood"] = "IDLE"
-                    if random.randint(1, 5) == 1:
-                        t["timer"] = random.randint(320, 400)   # long idle -> EXCESSIVE_IDLE
+                    t["timer"] = random.randint(320, 400)       # long idle -> EXCESSIVE_IDLE
+                elif random.randint(1, 10) <= 7:
+                    t["mood"] = "IDLE"
                 else:
                     t["mood"] = "OFF"
 
@@ -140,11 +160,15 @@ while True:
         }
         send(t["name"], json.dumps(message))
 
-        # ~2% extra broken records for the DLQ; the valid event above is still sent
-        if random.random() < 0.02:
+        # extra broken record for the DLQ (normal: ~2%); the valid event above is still sent
+        if random.random() < chance["bad"]:
             send(t["name"], broken(message))
 
     ts = ts + 1000
     if args.kafka:
         producer.flush()
     time.sleep(1.0 / args.speedup)
+
+if args.kafka:
+    producer.close()
+print("Done.")

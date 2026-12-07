@@ -93,6 +93,9 @@ Run **one** simulator at a time: two runs share vehicle IDs and mix two timeline
 
 ## Run the full pipeline
 
+**One command (Linux / macOS):** `./run_pipeline.sh` does every step below and prints the row counts.
+Options: `./run_pipeline.sh <scenario> <seconds>` (default `stress 300`); `FRESH=1 ./run_pipeline.sh` empties the result tables first.
+
 Order: stack → NiFi flow → Spark jobs → simulator.
 
 ### 1. NiFi flow (once per fresh `nifi_conf` volume)
