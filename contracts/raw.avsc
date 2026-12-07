@@ -1,0 +1,19 @@
+{
+  "type": "record",
+  "name": "RawTelemetry",
+  "namespace": "fleet",
+  "doc": "fleet.telemetry.raw. All fields nullable so broken records still parse and can be routed to DLQ.",
+  "fields": [
+    {"name": "event_id",      "type": ["null", "string"], "default": null},
+    {"name": "vehicle_id",    "type": ["null", "string"], "default": null},
+    {"name": "ts",            "type": ["null", "long"],   "default": null},
+    {"name": "lat",           "type": ["null", "double"], "default": null},
+    {"name": "lon",           "type": ["null", "double"], "default": null},
+    {"name": "speed_kmh",     "type": ["null", "double"], "default": null},
+    {"name": "engine_rpm",    "type": ["null", "int"],    "default": null},
+    {"name": "fuel_rate_lph", "type": ["null", "double"], "default": null},
+    {"name": "ignition",      "type": ["null", "string"], "default": null},
+    {"name": "odometer_km",   "type": ["null", "double"], "default": null},
+    {"name": "accel_mps2",    "type": ["null", "double"], "default": null}
+  ]
+}

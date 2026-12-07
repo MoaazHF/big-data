@@ -1,0 +1,18 @@
+{
+  "type": "record",
+  "name": "Alert",
+  "namespace": "fleet",
+  "doc": "fleet.alerts. alert_id = vehicle_id|alert_type|event_time",
+  "fields": [
+    {"name": "alert_id",   "type": "string"},
+    {"name": "vehicle_id", "type": "string"},
+    {"name": "driver_id",  "type": "string"},
+    {"name": "alert_type", "type": "string", "doc": "SPEEDING | HARSH_BRAKING | EXCESSIVE_IDLE"},
+    {"name": "value",      "type": "double"},
+    {"name": "threshold",  "type": "double"},
+    {"name": "unit",       "type": "string", "doc": "mph | mps2 | seconds"},
+    {"name": "event_time", "type": "string", "doc": "ISO-8601 UTC"},
+    {"name": "lat",        "type": "double"},
+    {"name": "lon",        "type": "double"}
+  ]
+}

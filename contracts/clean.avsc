@@ -1,0 +1,26 @@
+{
+  "type": "record",
+  "name": "CleanTelemetry",
+  "namespace": "fleet",
+  "doc": "fleet.telemetry.clean. No nulls.",
+  "fields": [
+    {"name": "event_id",      "type": "string"},
+    {"name": "vehicle_id",    "type": "string"},
+    {"name": "event_time",    "type": "string", "doc": "ISO-8601 UTC yyyy-MM-dd'T'HH:mm:ss.SSS'Z'"},
+    {"name": "lat",           "type": "double"},
+    {"name": "lon",           "type": "double"},
+    {"name": "speed_kmh",     "type": "double"},
+    {"name": "speed_mph",     "type": "double"},
+    {"name": "engine_rpm",    "type": "int"},
+    {"name": "fuel_rate_lph", "type": "double"},
+    {"name": "fuel_rate_gph", "type": "double"},
+    {"name": "ignition",      "type": "string"},
+    {"name": "odometer_km",   "type": "double"},
+    {"name": "odometer_mi",   "type": "double"},
+    {"name": "accel_mps2",    "type": "double"},
+    {"name": "is_idling",     "type": "boolean"},
+    {"name": "vehicle_type",  "type": "string"},
+    {"name": "driver_id",     "type": "string"},
+    {"name": "depot",         "type": "string"}
+  ]
+}
