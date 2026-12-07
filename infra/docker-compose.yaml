@@ -121,6 +121,7 @@ services:
       - "7077:7077"
     volumes:
       - ./jars:/opt/spark/extra-jars:ro
+      - ../spark:/opt/spark/jobs:ro
     networks:
       - fleet-net
 
@@ -137,6 +138,7 @@ services:
       - "8082:8081"
     volumes:
       - ./jars:/opt/spark/extra-jars:ro
+      - ../spark:/opt/spark/jobs:ro
     networks:
       - fleet-net
 
