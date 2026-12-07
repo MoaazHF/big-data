@@ -1,0 +1,9 @@
+# Loads every dashboard JSON in /var/lib/grafana/dashboards (= repo dashboard/ folder).
+apiVersion: 1
+providers:
+  - name: fleet
+    folder: Fleet
+    type: file
+    allowUiUpdates: true           # edits in the UI work, but export + commit to keep them
+    options:
+      path: /var/lib/grafana/dashboards
